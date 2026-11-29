@@ -1,0 +1,479 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Topsy-Turvy Isles</title>
+<link rel="icon" href="data:,">
+<style>
+  :root {
+    --ink: #eaf6ff;
+    --dim: #9db4c9;
+    --cyan: #7fe9ff;
+    --gold: #ffd479;
+    --panel: rgba(9, 20, 34, 0.72);
+    --edge: rgba(127, 233, 255, 0.28);
+  }
+
+  * { box-sizing: border-box; }
+
+  html, body {
+    margin: 0;
+    height: 100%;
+    overflow: hidden;
+    background: #050b16;
+    color: var(--ink);
+    font-family: ui-monospace, "SFMono-Regular", Menlo, Consolas, "Liberation Mono", monospace;
+    -webkit-font-smoothing: antialiased;
+    user-select: none;
+  }
+
+  #app { position: fixed; inset: 0; }
+
+  #game { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+
+  #hud {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    opacity: 0;
+    transition: opacity 0.35s ease;
+  }
+  #hud.on { opacity: 1; }
+
+  .hud-left {
+    position: absolute;
+    top: 22px;
+    left: 24px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    align-items: flex-start;
+  }
+
+  .panel {
+    background: var(--panel);
+    border: 1px solid var(--edge);
+    border-radius: 10px;
+    padding: 9px 13px;
+    backdrop-filter: blur(6px);
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    font-size: 13px;
+    letter-spacing: 0.06em;
+  }
+
+  .hearts { display: flex; gap: 7px; padding: 10px 14px; }
+
+  .heart {
+    width: 17px;
+    height: 15px;
+    position: relative;
+    transform: rotate(-45deg);
+    background: #ff5f7e;
+    box-shadow: 0 0 12px rgba(255, 95, 126, 0.55);
+    border-radius: 2px;
+  }
+  .heart::before,
+  .heart::after {
+    content: "";
+    position: absolute;
+    width: 17px;
+    height: 15px;
+    background: inherit;
+    border-radius: 50%;
+  }
+  .heart::before { top: -8px; left: 0; }
+  .heart::after { top: 0; left: 8px; }
+  .heart.empty { background: #2b3a4d; box-shadow: none; }
+
+  .gem {
+    width: 12px;
+    height: 12px;
+    transform: rotate(45deg);
+    background: linear-gradient(135deg, #d8fdff, #43d9ff 60%, #1a8fd0);
+    box-shadow: 0 0 12px rgba(90, 226, 255, 0.8);
+  }
+
+  .stat-label { color: var(--dim); font-size: 11px; }
+  .stat-value { font-size: 15px; font-weight: 700; letter-spacing: 0.08em; }
+  .stat-value.big { font-size: 18px; color: var(--cyan); }
+  .stat-dim { color: var(--dim); font-size: 11px; }
+
+  .hud-right {
+    position: absolute;
+    top: 22px;
+    right: 24px;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 10px;
+  }
+
+  .island {
+    font-size: 13px;
+    letter-spacing: 0.22em;
+    padding: 9px 15px;
+  }
+  .island b { color: var(--cyan); font-weight: 700; }
+  .island.under b { color: var(--gold); }
+
+  .gate-state { font-size: 10px; letter-spacing: 0.16em; color: var(--dim); }
+  .gate-state.lit { color: var(--gold); text-shadow: 0 0 14px rgba(255, 212, 121, 0.7); }
+
+  #crosshair {
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    width: 26px;
+    height: 26px;
+    margin: -13px 0 0 -13px;
+    opacity: 0.9;
+  }
+  #crosshair span {
+    position: absolute;
+    background: rgba(234, 252, 255, 0.85);
+    box-shadow: 0 0 6px rgba(0, 0, 0, 0.6);
+  }
+  #crosshair .h { width: 8px; height: 2px; top: 12px; }
+  #crosshair .v { width: 2px; height: 8px; left: 12px; }
+  #crosshair .l { left: 0; }
+  #crosshair .r { right: 0; }
+  #crosshair .t { top: 0; }
+  #crosshair .b { bottom: 0; }
+  #crosshair .dot { width: 3px; height: 3px; left: 11.5px; top: 11.5px; border-radius: 50%; }
+
+  #hotbar {
+    position: absolute;
+    left: 50%;
+    bottom: 26px;
+    transform: translateX(-50%);
+    display: flex;
+    gap: 8px;
+    padding: 9px;
+    background: rgba(9, 20, 34, 0.6);
+    border: 1px solid var(--edge);
+    border-radius: 14px;
+    backdrop-filter: blur(6px);
+  }
+
+  .slot {
+    width: 62px;
+    height: 62px;
+    border-radius: 9px;
+    border: 1px solid rgba(160, 200, 230, 0.18);
+    background: rgba(255, 255, 255, 0.04);
+    position: relative;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    transition: transform 0.12s ease, border-color 0.12s ease, background 0.12s ease;
+  }
+  .slot .block {
+    width: 30px;
+    height: 30px;
+    border-radius: 4px;
+    box-shadow: inset 0 -6px 0 rgba(0, 0, 0, 0.18), inset 0 5px 0 rgba(255, 255, 255, 0.18);
+  }
+  .slot .key {
+    position: absolute;
+    top: 3px;
+    left: 6px;
+    font-size: 10px;
+    color: var(--dim);
+  }
+  .slot.sel {
+    border-color: var(--cyan);
+    background: rgba(127, 233, 255, 0.14);
+    transform: translateY(-4px) scale(1.04);
+    box-shadow: 0 0 22px rgba(90, 226, 255, 0.28);
+  }
+  .slot.sel .key { color: var(--ink); }
+
+  #held {
+    position: absolute;
+    left: 50%;
+    bottom: 104px;
+    transform: translateX(-50%);
+    font-size: 11px;
+    letter-spacing: 0.18em;
+    color: var(--ink);
+    text-shadow: 0 2px 10px rgba(0, 0, 0, 0.8);
+    opacity: 0.9;
+  }
+
+  #hint {
+    position: absolute;
+    left: 50%;
+    top: 82px;
+    transform: translateX(-50%);
+    background: var(--panel);
+    border: 1px solid var(--edge);
+    border-radius: 999px;
+    padding: 9px 18px;
+    font-size: 12px;
+    letter-spacing: 0.08em;
+    opacity: 0;
+    transition: opacity 0.3s ease;
+    white-space: nowrap;
+  }
+  #hint.show { opacity: 1; }
+
+  #flash {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    opacity: 0;
+    background: radial-gradient(circle at 50% 50%, rgba(150, 240, 255, 0) 40%, rgba(120, 220, 255, 0.55) 100%);
+  }
+  #flash.flip { animation: flashFlip 0.55s ease-out; }
+  #flash.hurt { background: radial-gradient(circle at 50% 50%, rgba(255, 90, 110, 0) 35%, rgba(255, 60, 90, 0.6) 100%); animation: flashHurt 0.5s ease-out; }
+  @keyframes flashFlip {
+    0% { opacity: 0; }
+    22% { opacity: 1; }
+    100% { opacity: 0; }
+  }
+  @keyframes flashHurt {
+    0% { opacity: 0; }
+    18% { opacity: 1; }
+    100% { opacity: 0; }
+  }
+
+  #vignette {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    background: radial-gradient(ellipse at 50% 50%, rgba(0, 0, 0, 0) 55%, rgba(3, 8, 16, 0.55) 100%);
+  }
+
+  .screen {
+    position: absolute;
+    inset: 0;
+    display: none;
+    align-items: center;
+    justify-content: center;
+    flex-direction: column;
+    background: radial-gradient(ellipse at 50% 42%, rgba(4, 12, 24, 0.12), rgba(3, 8, 16, 0.72));
+    backdrop-filter: blur(2px);
+    z-index: 10;
+  }
+  .screen.on { display: flex; animation: fadeIn 0.4s ease; }
+  @keyframes fadeIn { from { opacity: 0; } to { opacity: 1; } }
+
+  .card {
+    width: min(680px, 90vw);
+    text-align: center;
+    padding: 34px 40px 30px;
+    border-radius: 28px;
+    background: radial-gradient(ellipse at 50% 50%, rgba(3, 9, 18, 0.55), rgba(3, 9, 18, 0) 74%);
+  }
+
+  .kicker {
+    font-size: 11px;
+    letter-spacing: 0.42em;
+    color: var(--cyan);
+    opacity: 0.85;
+    margin-bottom: 14px;
+  }
+
+  h1 {
+    margin: 0;
+    font-size: clamp(38px, 6.4vw, 68px);
+    line-height: 0.95;
+    letter-spacing: 0.06em;
+    font-weight: 800;
+    background: linear-gradient(180deg, #ffffff 10%, #9be8ff 55%, #3aa7d8 100%);
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+    text-shadow: 0 18px 50px rgba(50, 180, 255, 0.28);
+  }
+  h1 .flip { display: inline-block; transform: rotate(180deg); }
+
+  .tagline {
+    margin: 18px auto 0;
+    max-width: 520px;
+    font-size: 13px;
+    line-height: 1.7;
+    color: var(--dim);
+    letter-spacing: 0.04em;
+  }
+
+  .controls {
+    margin: 26px auto 0;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px 26px;
+    max-width: 520px;
+    font-size: 11.5px;
+    letter-spacing: 0.05em;
+    color: var(--dim);
+    text-align: left;
+  }
+  .controls b { color: var(--ink); font-weight: 700; }
+
+  .btn {
+    margin-top: 30px;
+    appearance: none;
+    border: 1px solid rgba(127, 233, 255, 0.5);
+    background: linear-gradient(180deg, rgba(127, 233, 255, 0.24), rgba(40, 130, 180, 0.22));
+    color: var(--ink);
+    font-family: inherit;
+    font-size: 14px;
+    font-weight: 700;
+    letter-spacing: 0.24em;
+    padding: 15px 40px;
+    border-radius: 10px;
+    cursor: pointer;
+    transition: transform 0.12s ease, box-shadow 0.2s ease, background 0.2s ease;
+    box-shadow: 0 12px 34px rgba(30, 150, 210, 0.25);
+  }
+  .btn:hover {
+    transform: translateY(-2px);
+    background: linear-gradient(180deg, rgba(127, 233, 255, 0.34), rgba(40, 140, 190, 0.3));
+    box-shadow: 0 16px 40px rgba(40, 170, 230, 0.35);
+  }
+  .btn.ghost {
+    background: rgba(255, 255, 255, 0.05);
+    border-color: rgba(160, 200, 230, 0.3);
+    box-shadow: none;
+    margin-top: 12px;
+  }
+
+  .stat-row {
+    margin-top: 20px;
+    display: flex;
+    justify-content: center;
+    gap: 30px;
+    font-size: 12px;
+    letter-spacing: 0.12em;
+    color: var(--dim);
+  }
+  .stat-row span b { color: var(--ink); font-size: 15px; }
+
+  .lock-note {
+    margin-top: 16px;
+    font-size: 10.5px;
+    letter-spacing: 0.12em;
+    color: rgba(157, 180, 201, 0.7);
+  }
+
+  .keys { margin-top: 22px; font-size: 11px; letter-spacing: 0.1em; color: var(--dim); line-height: 1.9; }
+</style>
+</head>
+<body>
+<div id="app">
+  <canvas id="game"></canvas>
+
+  <div id="hud">
+    <div class="hud-left">
+      <div class="panel hearts" id="hearts">
+        <div class="heart"></div><div class="heart"></div><div class="heart"></div>
+      </div>
+      <div class="panel">
+        <span class="gem"></span>
+        <span class="stat-value big" id="crystals">0</span>
+        <span class="stat-dim">/ 8 CRYSTALS</span>
+      </div>
+      <div class="panel">
+        <span class="stat-label">SCORE</span>
+        <span class="stat-value" id="score">0</span>
+      </div>
+    </div>
+
+    <div class="hud-right">
+      <div class="panel island" id="island">APEX ISLAND</div>
+      <div class="gate-state" id="gate-state">SKY GATE DORMANT</div>
+    </div>
+
+    <div id="crosshair">
+      <span class="h l"></span><span class="h r"></span>
+      <span class="v t"></span><span class="v b"></span>
+      <span class="dot"></span>
+    </div>
+
+    <div id="held">TURF</div>
+    <div id="hotbar"></div>
+    <div id="hint"></div>
+  </div>
+
+  <div id="flash"></div>
+  <div id="vignette"></div>
+
+  <div class="screen" id="screen-title">
+    <div class="card">
+      <div class="kicker">TWO ISLANDS · ONE FLIP BAND</div>
+      <h1>TOPSY<br>TURVY ISLES</h1>
+      <p class="tagline">
+        A sky-rock grows turf and timber. Its twin hangs overhead, building downward in the dark.
+        Eight sky-crystals light the gate between them — but the only way up is to fall.
+      </p>
+      <div class="controls">
+        <div><b>WASD</b> walk &nbsp;·&nbsp; <b>Shift</b> sprint</div>
+        <div><b>Mouse</b> look &nbsp;·&nbsp; <b>Space</b> jump</div>
+        <div><b>Hold LMB</b> mine &nbsp;·&nbsp; <b>RMB</b> place</div>
+        <div><b>1–7</b> blocks &nbsp;·&nbsp; <b>P</b> pause &nbsp;·&nbsp; <b>M</b> mute</div>
+      </div>
+      <button class="btn" id="btn-play">PLAY</button>
+      <div class="lock-note">MOUSE LOCKS ON PLAY · ESC RELEASES IT</div>
+    </div>
+  </div>
+
+  <div class="screen" id="screen-pause">
+    <div class="card">
+      <div class="kicker">HOLDING STILL</div>
+      <h1 style="font-size: clamp(30px, 4vw, 44px)">PAUSED</h1>
+      <div class="keys">
+        WASD MOVE · SHIFT SPRINT · SPACE JUMP · LMB MINE · RMB PLACE<br>
+        1–7 BLOCKS · P PAUSE · M MUTE · ESC RELEASE MOUSE
+      </div>
+      <div class="stat-row">
+        <span>CRYSTALS <b id="pause-crystals">0</b></span>
+        <span>SCORE <b id="pause-score">0</b></span>
+      </div>
+      <button class="btn" id="btn-resume">RESUME</button>
+      <button class="btn ghost" id="btn-restart-pause">NEW WORLD</button>
+    </div>
+  </div>
+
+  <div class="screen" id="screen-win">
+    <div class="card">
+      <div class="kicker">EIGHT CRYSTALS BURNING</div>
+      <h1 style="font-size: clamp(30px, 4.6vw, 52px)">THE GATE OPENS</h1>
+      <p class="tagline">You crossed the band, worked the underside, and carried the light back. The isles turn on.</p>
+      <div class="stat-row">
+        <span>SCORE <b id="win-score">0</b></span>
+        <span>TIME <b id="win-time">0:00</b></span>
+        <span>FLIPS <b id="win-flips">0</b></span>
+      </div>
+      <button class="btn" id="btn-again-win">PLAY AGAIN</button>
+    </div>
+  </div>
+
+  <div class="screen" id="screen-lose">
+    <div class="card">
+      <div class="kicker">NO HEARTS LEFT</div>
+      <h1 style="font-size: clamp(30px, 4.6vw, 52px)">LOST IN THE SKY</h1>
+      <p class="tagline">The isles keep turning without you. Mind the edges — the void below and the void above both take a heart.</p>
+      <div class="stat-row">
+        <span>SCORE <b id="lose-score">0</b></span>
+        <span>CRYSTALS <b id="lose-crystals">0</b></span>
+        <span>FLIPS <b id="lose-flips">0</b></span>
+      </div>
+      <button class="btn" id="btn-again-lose">TRY AGAIN</button>
+    </div>
+  </div>
+</div>
+
+<script src="vendor/three.min.js"></script>
+<script src="src/blocks.js"></script>
+<script src="src/world.js"></script>
+<script src="src/gravity.js"></script>
+<script src="src/player.js"></script>
+<script src="src/audio.js"></script>
+<script src="src/ui.js"></script>
+<script src="src/render.js"></script>
+<script src="src/main.js"></script>
+</body>
+</html>
