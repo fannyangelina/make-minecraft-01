@@ -1,17 +1,14 @@
 (function (TTI) {
 'use strict';
 
-const { generate, SPAWN, GATE, raycast, getBlock, world: store, BLOCKS, HOTBAR, breakBlock, placeBlock, Gravity, BAND_Y0, BAND_Y1, Player, GameRenderer, audio, UI } = TTI;
+const {
+  generate, SPAWN, GATE, raycast, getBlock,
+  world: store, BLOCKS, HOTBAR, breakBlock, placeBlock,
+  Gravity, BAND_Y0, BAND_Y1, Player, GameRenderer, audio, UI,
+} = TTI;
 
-// The game itself: input, the loop, the state machine (title, playing, paused, won,
-// lost), mining and placing, hearts, the gate, and the day cycle.
-
-
-
-
-
-
-
+// The game itself: input, the frame loop, the state machine (title, playing, paused,
+// won, lost), mining and placing, hearts, the Sky Gate and the day cycle.
 
 const NEEDED = 8;
 const MAX_HEARTS = 3;
@@ -27,7 +24,7 @@ const player = new Player();
 const gravity = new Gravity();
 
 const state = {
-  mode: 'title',
+  mode: 'title',   // title | playing | paused | won | lost
   hearts: MAX_HEARTS,
   crystals: 0,
   score: 0,
@@ -41,13 +38,14 @@ const state = {
 
 const input = { forward: false, back: false, left: false, right: false, jump: false, sprint: false };
 const mouse = { left: false, right: false };
+
 let target = null;
 let mining = null;
 let placeTimer = 0;
 let hadLock = false;
 let lastIsland = null;
 
-// ---------------------------------------------------------------- world
+// ---------------------------------------------------------------- first world
 
 generate(state.seed);
 renderer.buildAll();
@@ -56,11 +54,10 @@ player.reset(SPAWN, 0);
 ui.setHudVisible(false);
 ui.showScreen('title');
 
-/** The drifting camera behind the title card: level with the flip band, so the isles
- *  hang above and below it and the motes drift between. */
+/** The slow orbit behind the title card, level with the flip band. */
 const titleCam = { radius: 44, height: 5.4, target: 7.2, speed: 0.045, angle: 0.9 };
 
-// ---------------------------------------------------------------- screens
+// ---------------------------------------------------------------- state changes
 
 function lockPointer() {
   if (document.pointerLockElement === canvas) return;
@@ -79,6 +76,7 @@ function startGame(fresh) {
     renderer.buildAll();
     renderer.ensureCrystalGlows();
   }
+
   state.mode = 'playing';
   state.hearts = MAX_HEARTS;
   state.crystals = 0;
@@ -87,15 +85,19 @@ function startGame(fresh) {
   state.elapsed = 0;
   state.dayT = 0.31;
   state.selected = 0;
+  state.titleTime = 0;
+
   gravity.reset();
   player.up = 1;
   player.reset(SPAWN, 0);
+
   mining = null;
   target = null;
   input.jump = false;
   mouse.left = false;
   mouse.right = false;
   lastIsland = null;
+
   ui.setHearts(state.hearts);
   ui.setCrystals(state.crystals, NEEDED);
   ui.setScore(state.score);
@@ -105,6 +107,7 @@ function startGame(fresh) {
   ui.showScreen(null);
   ui.setHudVisible(true);
   ui.hint('Mine the sky-crystals to light the gate. Leap into the shimmer to fall upward.', 7000);
+
   audio.start();
   lockPointer();
 }
@@ -160,8 +163,10 @@ function lightGate() {
 function breakBlockAt(t) {
   const bloom = breakBlock(store, t.x, t.y, t.z);
   if (!bloom.id) return;
+
   renderer.markDirty(t.x, t.z);
   renderer.spawnBreakSparks(t.x, t.y, t.z, bloom.id);
+
   if (bloom.crystal) {
     state.crystals += 1;
     state.score += 100;
@@ -200,10 +205,12 @@ function fellIntoVoid() {
   ui.setHearts(state.hearts);
   ui.flash('hurt');
   audio.hurt();
+
   if (state.hearts <= 0) {
     loseGame();
     return;
   }
+
   gravity.reset();
   player.up = 1;
   player.reset(SPAWN, 0);
@@ -212,6 +219,7 @@ function fellIntoVoid() {
   ui.hint(`The sky took a heart — ${state.hearts} left.`, 5200);
 }
 
+/** Win by stepping through the lit arch on the apex island. */
 function checkGate() {
   if (!state.gateLit) return;
   const dx = player.pos.x - GATE.x;
@@ -235,6 +243,7 @@ const moveKeys = {
 window.addEventListener('keydown', (event) => {
   if (event.repeat && event.code !== 'Space') return;
   const code = event.code;
+
   if (moveKeys[code]) {
     input[moveKeys[code]] = true;
     event.preventDefault();
@@ -260,7 +269,7 @@ window.addEventListener('keydown', (event) => {
     return;
   }
   if (code === 'Escape') {
-    // Esc also releases the pointer, which pauses on its own; never resume on it.
+    // Esc also releases the pointer, which pauses on its own; never resume here.
     if (state.mode === 'playing') pauseGame();
     return;
   }
@@ -330,11 +339,12 @@ document.getElementById('btn-restart-pause').addEventListener('click', () => sta
 document.getElementById('btn-again-win').addEventListener('click', () => startGame(true));
 document.getElementById('btn-again-lose').addEventListener('click', () => startGame(true));
 
-// ---------------------------------------------------------------- loop
+// ---------------------------------------------------------------- one simulation step
 
 function simulate(dt) {
   state.elapsed += dt;
   state.dayT = (state.dayT + dt / DAY_LENGTH) % 1;
+
   player.up = gravity.up;
   player.update(dt, input);
 
@@ -343,7 +353,12 @@ function simulate(dt) {
     ui.flash('flip');
     ui.setIsland(gravity.up === -1);
     lastIsland = gravity.up;
-    ui.hint(gravity.up === -1 ? 'You fell upward. The underside is overhead.' : 'You fell back down. The apex is overhead.', 4200);
+    ui.hint(
+      gravity.up === -1
+        ? 'You fell upward. The underside is overhead.'
+        : 'You fell back down. The apex is overhead.',
+      4200
+    );
   }
 
   const underside = gravity.up === -1;
@@ -352,7 +367,7 @@ function simulate(dt) {
     ui.setIsland(underside);
   }
 
-  // aim and mine
+  // Aim from the eye along the look direction.
   const eye = player.eye();
   const dir = player.look();
   target = raycast(eye.x, eye.y, eye.z, dir.x, dir.y, dir.z, REACH);
@@ -377,7 +392,7 @@ function simulate(dt) {
     mining = null;
   }
 
-  // placing repeats while the button is held
+  // Placing repeats while the button is held.
   placeTimer -= dt;
   if (mouse.right && placeTimer <= 0) {
     placeHeld();
@@ -404,14 +419,13 @@ function update(dt) {
     renderer.camera.lookAt(0, titleCam.target, 0);
   }
 
-  // Place the camera first: the renderer decides what is in view from where it sits.
+  // Place the camera before the renderer decides what is in view.
   if (state.mode === 'playing') player.applyCamera(renderer.camera, gravity.roll);
 
-  const crack = mining ? Math.min(1, mining.progress) : 0;
   renderer.update(dt, {
     dayT: state.dayT,
     target: state.mode === 'playing' ? target : null,
-    crack,
+    crack: mining ? Math.min(1, mining.progress) : 0,
     gateLit: state.gateLit,
   });
 }
@@ -428,8 +442,8 @@ requestAnimationFrame(frame);
 
 // ---------------------------------------------------------------- debug hooks
 
-// A small console handle used while building and testing the game: place the camera,
-// light the gate, or inspect the run without touching the world by hand.
+// A small console handle, used while building and testing: place the camera, light the
+// gate, or inspect a run without touching the world by hand.
 window.isles = {
   get mode() {
     return state.mode;
@@ -478,5 +492,4 @@ window.isles = {
   camera: renderer.camera,
   renderer,
 };
-
 })(window.TTI = window.TTI || {});

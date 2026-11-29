@@ -1,23 +1,24 @@
 (function (TTI) {
 'use strict';
 
-const { BLOCKS, AIR, WATER, CLOUD, CRYSTAL, crystalNodes, X0, X1, Y0, Y1, Z0, Z1, GATE, getBlock, BAND_Y0, BAND_Y1 } = TTI;
+const {
+  BLOCKS, AIR, WATER, CLOUD, SKYCRYSTAL, crystalNodes,
+  X0, X1, Y0, Y1, Z0, Z1, GATE, getBlock, BAND_Y0, BAND_Y1,
+} = TTI;
 
-// Everything the player sees: the terrain drawn as chunk meshes with baked voxel
-// colours, the sky and its drifting sun and clouds, the shimmer of the flip band,
-// the block highlight and crack overlay, and the sparks that fly off broken blocks.
+// Everything you can see: terrain as chunk meshes with voxel colours and corner shadows
+// baked into their vertices, the sky with its sun, moon, stars and drifting clouds, the
+// shimmer of the flip band, the block outline and crack overlay, the gate's beam, and
+// the little cubes that fly off a broken block.
 
 const THREE = window.THREE;
-
-
-
 
 const CHUNK = 16;
 const NCX = Math.ceil((X1 - X0) / CHUNK);
 const NCZ = Math.ceil((Z1 - Z0) / CHUNK);
 
-// Each face: the neighbour offset, the shading baked into its corners, and its
-// four corners in the cell's local 0..1 space.
+// Each cube face: the neighbour it looks toward, the shading baked into it, and its
+// four corners in the cell's 0..1 space (counter-clockwise seen from outside).
 const FACES = [
   { n: [1, 0, 0], shade: 0.85, v: [[1, 0, 0], [1, 0, 1], [1, 1, 1], [1, 1, 0]] },
   { n: [-1, 0, 0], shade: 0.85, v: [[0, 0, 1], [0, 0, 0], [0, 1, 0], [0, 1, 1]] },
@@ -27,9 +28,10 @@ const FACES = [
   { n: [0, 0, -1], shade: 0.76, v: [[1, 0, 0], [0, 0, 0], [0, 1, 0], [1, 1, 0]] },
 ];
 
-const bucketOf = (id) => (id === WATER ? 1 : id === CLOUD ? 2 : id === CRYSTAL ? 3 : 0);
+/** Which material draws a block: opaque terrain, water, cloud or crystal. */
+const bucketOf = (id) => (id === WATER ? 1 : id === CLOUD ? 2 : id === SKYCRYSTAL ? 3 : 0);
 
-/** The flip band's shimmer, shared by its layers and its two bright rims. */
+/** Shared shader for the flip band's shimmer sheets. */
 const BAND_VERTEX = `
   varying vec2 vUv;
   void main() {
@@ -49,12 +51,12 @@ const BAND_FRAGMENT = `
     float rim = 1.0 - smoothstep(0.35, 1.0, r);
     float wave = sin(p.x * 7.0 + uTime * 0.9 + uPhase) + sin(p.y * 5.5 - uTime * 0.7 + uPhase * 1.7);
     float shimmer = 0.45 + 0.55 * (0.5 + 0.25 * wave);
-                float a = uOpacity * rim * shimmer;
-            gl_FragColor = vec4(uColor * (0.55 + 0.7 * shimmer), a);
-            #include <colorspace_fragment>
-          }`;
+    float a = uOpacity * rim * shimmer;
+    gl_FragColor = vec4(uColor * (0.55 + 0.7 * shimmer), a);
+    #include <colorspace_fragment>
+  }`;
 
-/** Whether a neighbour block hides the face between it and `id`. */
+/** Whether the block in a neighbouring cell hides the face between it and `id`. */
 function occludes(neighbour, id) {
   if (neighbour === AIR) return false;
   if (neighbour === WATER) return id === WATER;
@@ -72,28 +74,30 @@ function rgbOf(hex) {
   return [((hex >> 16) & 255) / 255, ((hex >> 8) & 255) / 255, (hex & 255) / 255];
 }
 
-/** Vertex colours are written in linear space, so the renderer's sRGB output
- *  returns the exact colour the palette names. */
+/** Vertex colours go in linear; the renderer's sRGB output returns the palette exactly. */
 const toLinear = (c) => (c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4));
 
+/**
+ * The baked colour of one face: palette colour, face shading, a little per-cell jitter,
+ * and a darkening for faces buried inside a cliff.
+ */
 function faceColor(id, face, x, y, z, openFaces) {
   const b = BLOCKS[id];
   const hex = face === 2 ? b.top : face === 3 ? b.bottom : b.side;
-  const [r, g, b2] = rgbOf(hex);
+  const [r, g, bl] = rgbOf(hex);
   const shade = FACES[face].shade;
   const jitter = 0.93 + voxelHash(x, y, z) * 0.14;
   const cave = openFaces >= 4 ? 1 : openFaces === 3 ? 0.9 : openFaces === 2 ? 0.8 : 0.7;
   const k = shade * jitter * cave;
-  return [toLinear(r * k), toLinear(g * k), toLinear(b2 * k)];
+  return [toLinear(r * k), toLinear(g * k), toLinear(bl * k)];
 }
 
-/** Cells that cast a corner shadow: everything you cannot see through. */
+/** Cells that cast a corner shadow: anything you cannot see through. */
 const castsShadow = (id) => id !== AIR && id !== WATER && id !== CLOUD;
 
 /**
- * How much light reaches one corner of a face, from the two cells beside it and the
- * one diagonally behind. The classic voxel soft shadow: a corner tucked between two
- * blocks goes dark, an open corner stays bright.
+ * How much light reaches one corner of a face. The usual voxel soft shadow: a corner
+ * hemmed in by two blocks goes dark, an open corner stays bright.
  */
 function cornerAO(x, y, z, face, vert) {
   const n = FACES[face].n;
@@ -117,14 +121,13 @@ function cornerAO(x, y, z, face, vert) {
   return 0.58 + 0.42 * (1 - blocked / 3);
 }
 
-// ---------------------------------------------------------------- textures
+// ---------------------------------------------------------------- canvas textures
 
 function canvasTexture(size, draw, repeat = 1) {
   const canvas = document.createElement('canvas');
   canvas.width = size;
   canvas.height = size;
-  const ctx = canvas.getContext('2d');
-  draw(ctx, size);
+  draw(canvas.getContext('2d'), size);
   const tex = new THREE.CanvasTexture(canvas);
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
@@ -132,7 +135,7 @@ function canvasTexture(size, draw, repeat = 1) {
   return tex;
 }
 
-/** A soft round glow, used for crystal light at night. */
+/** A soft round glow, used for the band motes and crystal light. */
 function makeGlowTexture() {
   return canvasTexture(128, (ctx, size) => {
     const g = ctx.createRadialGradient(size / 2, size / 2, 0, size / 2, size / 2, size / 2);
@@ -144,7 +147,7 @@ function makeGlowTexture() {
   });
 }
 
-/** Five stages of cracks, drawn once and swapped as a block breaks. */
+/** Five crack stages, drawn once and swapped in as a block gives way. */
 function makeCrackTextures() {
   const stages = [];
   for (let stage = 0; stage < 5; stage++) {
@@ -222,8 +225,9 @@ class GameRenderer {
     this.camera.updateProjectionMatrix();
   }
 
-  // -------------------------------------------------------------- terrain
+  // -------------------------------------------------------------- terrain meshes
 
+  /** Throw away every chunk and mesh the whole world again. */
   buildAll() {
     for (const key of [...this.chunks.keys()]) {
       const chunk = this.chunks.get(key);
@@ -237,11 +241,12 @@ class GameRenderer {
     }
   }
 
+  /** Note that a block changed at x,z and that its chunk (and maybe neighbours) is stale. */
   markDirty(x, z) {
     const cx = Math.floor((x - X0) / CHUNK);
     const cz = Math.floor((z - Z0) / CHUNK);
     if (cx >= 0 && cx < NCX && cz >= 0 && cz < NCZ) this.dirty.add(`${cx},${cz}`);
-    // faces on a chunk seam belong to the neighbour
+    // Faces on a seam also belong to the chunk on the other side.
     const lx = x - X0 - cx * CHUNK;
     const lz = z - Z0 - cz * CHUNK;
     if (lx === 0 && cx > 0) this.dirty.add(`${cx - 1},${cz}`);
@@ -258,6 +263,7 @@ class GameRenderer {
     this.dirty.clear();
   }
 
+  /** Remesh one 16x16 column of the world. */
   rebuildChunk(cx, cz) {
     const key = `${cx},${cz}`;
     let chunk = this.chunks.get(key);
@@ -289,7 +295,7 @@ class GameRenderer {
         for (let x = x0; x < x1; x++) {
           const id = getBlock(x, y, z);
           if (id === AIR) continue;
-          let openFaces = 0;
+
           const neighbours = [
             getBlock(x + 1, y, z),
             getBlock(x - 1, y, z),
@@ -298,7 +304,9 @@ class GameRenderer {
             getBlock(x, y, z + 1),
             getBlock(x, y, z - 1),
           ];
+          let openFaces = 0;
           for (const n of neighbours) if (n === AIR) openFaces++;
+
           const buf = bufs[bucketOf(id)];
           for (let f = 0; f < 6; f++) {
             if (occludes(neighbours[f], id)) continue;
@@ -342,6 +350,7 @@ class GameRenderer {
       sunDir: { value: new THREE.Vector3(0, 1, 0) },
       glow: { value: 1 },
     };
+
     const sky = new THREE.Mesh(
       new THREE.SphereGeometry(420, 32, 20),
       new THREE.ShaderMaterial({
@@ -382,9 +391,17 @@ class GameRenderer {
       new THREE.MeshBasicMaterial({ color: 0xfff6d8, fog: false })
     );
     this.scene.add(this.sun);
+
     this.sunHalo = new THREE.Mesh(
       new THREE.SphereGeometry(26, 20, 14),
-      new THREE.MeshBasicMaterial({ color: 0xffe9a8, transparent: true, opacity: 0.16, blending: THREE.AdditiveBlending, depthWrite: false, fog: false })
+      new THREE.MeshBasicMaterial({
+        color: 0xffe9a8,
+        transparent: true,
+        opacity: 0.16,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        fog: false,
+      })
     );
     this.scene.add(this.sunHalo);
 
@@ -394,23 +411,39 @@ class GameRenderer {
     );
     this.scene.add(this.moon);
 
-    const starGeometry = new THREE.BufferGeometry();
-    const starPos = [];
+    const starPositions = [];
     for (let i = 0; i < 600; i++) {
       const theta = Math.random() * Math.PI * 2;
       const phi = Math.acos(Math.random() * 2 - 1);
       const r = 380;
-      starPos.push(r * Math.sin(phi) * Math.cos(theta), r * Math.cos(phi), r * Math.sin(phi) * Math.sin(theta));
+      starPositions.push(
+        r * Math.sin(phi) * Math.cos(theta),
+        r * Math.cos(phi),
+        r * Math.sin(phi) * Math.sin(theta)
+      );
     }
-    starGeometry.setAttribute('position', new THREE.Float32BufferAttribute(starPos, 3));
-    this.starMaterial = new THREE.PointsMaterial({ color: 0xdfeaff, size: 2.4, transparent: true, opacity: 0, depthWrite: false, fog: false });
+    const starGeometry = new THREE.BufferGeometry();
+    starGeometry.setAttribute('position', new THREE.Float32BufferAttribute(starPositions, 3));
+    this.starMaterial = new THREE.PointsMaterial({
+      color: 0xdfeaff,
+      size: 2.4,
+      transparent: true,
+      opacity: 0,
+      depthWrite: false,
+      fog: false,
+    });
     this.stars = new THREE.Points(starGeometry, this.starMaterial);
     this.stars.frustumCulled = false;
     this.scene.add(this.stars);
 
-    // drifting clouds, well above the islands
+    // Puffy clouds far out, drifting slowly sideways.
     this.clouds = [];
-    const cloudMat = new THREE.MeshBasicMaterial({ color: 0xf6fbff, transparent: true, opacity: 0.82, depthWrite: false });
+    const cloudMat = new THREE.MeshBasicMaterial({
+      color: 0xf6fbff,
+      transparent: true,
+      opacity: 0.82,
+      depthWrite: false,
+    });
     let seed = 9;
     const rand = () => {
       seed = (seed * 1103515245 + 12345) & 0x7fffffff;
@@ -420,10 +453,10 @@ class GameRenderer {
       const group = new THREE.Group();
       const puffs = 3 + Math.floor(rand() * 4);
       for (let p = 0; p < puffs; p++) {
-        const w = 4 + rand() * 7;
-        const h = 1.2 + rand() * 1.4;
-        const d = 3 + rand() * 5;
-        const box = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), cloudMat);
+        const box = new THREE.Mesh(
+          new THREE.BoxGeometry(4 + rand() * 7, 1.2 + rand() * 1.4, 3 + rand() * 5),
+          cloudMat
+        );
         box.position.set((rand() - 0.5) * 12, (rand() - 0.5) * 2, (rand() - 0.5) * 10);
         group.add(box);
       }
@@ -434,10 +467,13 @@ class GameRenderer {
     }
   }
 
+  // -------------------------------------------------------------- flip band
+
   buildBand() {
     this.bandLayers = [];
     const count = 6;
     const size = 112;
+
     for (let i = 0; i < count; i++) {
       const t = (i + 0.5) / count;
       const y = BAND_Y0 + 0.2 + t * (BAND_Y1 - BAND_Y0 - 0.4);
@@ -461,8 +497,9 @@ class GameRenderer {
       this.bandLayers.push({ plane, mat, phase: i * 0.6 });
       this.scene.add(plane);
     }
-    // Motes of light hanging in the band: they read as a glittering slab from any
-    // angle, which a sheet of additive haze cannot do without washing out the view.
+
+    // Motes of light hanging in the band: they read as a glittering slab from any angle,
+    // which a few sheets of additive haze cannot do without washing out the view.
     const motes = 900;
     const positions = new Float32Array(motes * 3);
     for (let i = 0; i < motes; i++) {
@@ -490,8 +527,9 @@ class GameRenderer {
     this.scene.add(this.motes);
   }
 
+  // -------------------------------------------------------------- tools & gate
+
   buildTools() {
-    // block outline
     const box = new THREE.BoxGeometry(1, 1, 1);
     this.highlight = new THREE.LineSegments(
       new THREE.EdgesGeometry(box),
@@ -504,7 +542,12 @@ class GameRenderer {
     this.crackTextures = makeCrackTextures();
     this.crack = new THREE.Mesh(
       new THREE.BoxGeometry(1.014, 1.014, 1.014),
-      new THREE.MeshBasicMaterial({ map: this.crackTextures[0], transparent: true, depthWrite: false, side: THREE.DoubleSide })
+      new THREE.MeshBasicMaterial({
+        map: this.crackTextures[0],
+        transparent: true,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+      })
     );
     this.crack.visible = false;
     this.crack.renderOrder = 6;
@@ -515,33 +558,38 @@ class GameRenderer {
   }
 
   buildGateAura() {
-    const beam = new THREE.Mesh(
+    this.gateBeam = new THREE.Mesh(
       new THREE.CylinderGeometry(1.6, 3.4, 40, 22, 1, true),
       new THREE.MeshBasicMaterial({
         color: 0x9ff4ff,
         transparent: true,
-        opacity: 0.0,
+        opacity: 0,
         blending: THREE.AdditiveBlending,
         depthWrite: false,
         side: THREE.DoubleSide,
         fog: false,
       })
     );
-    beam.position.set(GATE.x, 18, GATE.z);
-    this.gateBeam = beam;
-    this.scene.add(beam);
+    this.gateBeam.position.set(GATE.x, 18, GATE.z);
+    this.scene.add(this.gateBeam);
 
-    const ring = new THREE.Mesh(
+    this.gateRing = new THREE.Mesh(
       new THREE.TorusGeometry(4.4, 0.16, 8, 40),
-      new THREE.MeshBasicMaterial({ color: 0xd8fbff, transparent: true, opacity: 0.0, blending: THREE.AdditiveBlending, depthWrite: false, fog: false })
+      new THREE.MeshBasicMaterial({
+        color: 0xd8fbff,
+        transparent: true,
+        opacity: 0,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        fog: false,
+      })
     );
-    ring.rotation.x = Math.PI / 2;
-    ring.position.set(GATE.x, 1.2, GATE.z);
-    this.gateRing = ring;
-    this.scene.add(ring);
+    this.gateRing.rotation.x = Math.PI / 2;
+    this.gateRing.position.set(GATE.x, 1.2, GATE.z);
+    this.scene.add(this.gateRing);
   }
 
-  /** The crystal gardens on the underside, remembered so they can be lit at night. */
+  /** Remember where the ceiling crystal gardens are, so they can glow after dark. */
   ensureCrystalGlows() {
     this.glowsBuilt = true;
     this.crystalLights = [];
@@ -555,14 +603,11 @@ class GameRenderer {
 
   // -------------------------------------------------------------- per frame
 
-  /**
-   * `view` carries the time of day, the player's gravity, the block under the
-   * crosshair, break progress and whether the gate is lit.
-   */
+  /** `view` carries time of day, the aimed block, break progress and gate state. */
   update(dt, view) {
     this.flushDirty();
     this.updateSky(dt, view);
-    this.updateBand(dt, view);
+    this.updateBand(dt);
     this.updateHighlight(view);
     this.particles.update(dt);
     this.updateGate(dt, view);
@@ -570,8 +615,7 @@ class GameRenderer {
 
   updateSky(dt, view) {
     this.time = (this.time || 0) + dt;
-    const t = view.dayT;
-    const angle = (t - 0.25) * Math.PI * 2;
+    const angle = (view.dayT - 0.25) * Math.PI * 2;
     const sunDir = new THREE.Vector3(Math.cos(angle) * 0.85, Math.sin(angle), 0.32).normalize();
     const elev = sunDir.y;
     const daylight = smoothstep(-0.16, 0.3, elev);
@@ -599,6 +643,7 @@ class GameRenderer {
     this.skyUniforms.bottomColor.value.copy(bottom);
     this.skyUniforms.sunDir.value.copy(sunDir);
     this.skyUniforms.glow.value = Math.max(0, elev * 3 + 0.15);
+
     if (this.scene.fog) {
       this.scene.fog.color.copy(bottom);
       this.scene.fog.near = 60;
@@ -618,7 +663,6 @@ class GameRenderer {
     this.materials[2].color.setScalar(0.55 + 0.45 * daylight);
     this.materials[3].color.setScalar(0.85 + 0.45 * (1 - daylight));
 
-    // crystals glow harder after dark
     this.night = 1 - daylight;
 
     for (const cloud of this.clouds) {
@@ -630,12 +674,13 @@ class GameRenderer {
     if (!this.glowsBuilt) this.ensureCrystalGlows();
   }
 
-  updateBand(dt, view) {
-    // The haze only makes sense from inside the band. Seen from the ground the sheets
-    // would slice through trees and hills as flat teal patches, so the hanging motes do
-    // the work out there and the layers fade in as the player enters.
+  updateBand(dt) {
+    // The haze only makes sense from deep inside the band. Near either edge the sheets
+    // would slice through the isles as flat teal patches on the grass, so they stay
+    // hidden until the camera is well within the slab; the hanging motes do the work
+    // everywhere else.
     const camY = this.camera.position.y;
-    const inside = camY > BAND_Y0 - 0.2 && camY < BAND_Y1 + 0.6;
+    const inside = camY > BAND_Y0 + 1.4 && camY < BAND_Y1 - 0.2;
     for (const layer of this.bandLayers) {
       layer.plane.visible = inside;
       layer.mat.uniforms.uTime.value = this.time;
@@ -654,12 +699,12 @@ class GameRenderer {
     }
     this.highlight.visible = true;
     this.highlight.position.set(target.x + 0.5, target.y + 0.5, target.z + 0.5);
+
     const progress = view.crack || 0;
     if (progress > 0.01) {
       this.crack.visible = true;
       this.crack.position.copy(this.highlight.position);
-      const stage = Math.min(4, Math.floor(progress * 5));
-      const tex = this.crackTextures[stage];
+      const tex = this.crackTextures[Math.min(4, Math.floor(progress * 5))];
       if (this.crack.material.map !== tex) {
         this.crack.material.map = tex;
         this.crack.material.needsUpdate = true;
@@ -673,6 +718,7 @@ class GameRenderer {
     const lit = view.gateLit ? 1 : 0;
     this.gateLitAmount = (this.gateLitAmount || 0) + (lit - (this.gateLitAmount || 0)) * Math.min(1, dt * 2.2);
     const k = this.gateLitAmount;
+
     this.gateBeam.material.opacity = k * (0.3 + 0.1 * Math.sin(this.time * 2));
     this.gateBeam.rotation.y += dt * 0.35;
     this.gateRing.material.opacity = k * (0.6 + 0.2 * Math.sin(this.time * 3));
@@ -709,7 +755,10 @@ class ParticleField {
     this.pool = [];
     const geo = new THREE.BoxGeometry(0.1, 0.1, 0.1);
     for (let i = 0; i < 54; i++) {
-      const mesh = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 1 }));
+      const mesh = new THREE.Mesh(
+        geo,
+        new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 1 })
+      );
       mesh.visible = false;
       scene.add(mesh);
       this.pool.push({ mesh, vel: new THREE.Vector3(), life: 0 });
@@ -721,7 +770,11 @@ class ParticleField {
     for (const p of this.pool) {
       if (p.life > 0) continue;
       p.mesh.visible = true;
-      p.mesh.position.set(x + (Math.random() - 0.5) * 0.6, y + (Math.random() - 0.5) * 0.6, z + (Math.random() - 0.5) * 0.6);
+      p.mesh.position.set(
+        x + (Math.random() - 0.5) * 0.6,
+        y + (Math.random() - 0.5) * 0.6,
+        z + (Math.random() - 0.5) * 0.6
+      );
       p.mesh.material.color.setHex(colour);
       p.mesh.material.opacity = 1;
       p.vel.set((Math.random() - 0.5) * 4, Math.random() * 3.4 + 0.6, (Math.random() - 0.5) * 4);

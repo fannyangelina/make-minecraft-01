@@ -3,29 +3,29 @@
 
 // The flip band and the gravity that turns over inside it.
 //
-// The band is a slab of shimmering air between the two islands. Whoever crosses into
-// it turns over: gravity starts pulling the other way, and the camera rolls with it.
-// The band is wide (six blocks) so that entering it is unambiguous, and a flip locks
-// until the player has left it again, so no one can flip twice on the way through.
+// The band is a slab of shimmering air between the two isles. When a body's centre
+// crosses into it, gravity swaps direction and the camera rolls a half turn. The flip
+// locks until the body has left the band again, so crossing can never flip the player
+// twice in one pass or leave them chattering at the edge.
 
 const BAND_Y0 = 4.0;
 const BAND_Y1 = 10.2;
 
-/** Seconds the camera takes to roll the world over after a flip. */
+/** Seconds the camera takes to unwind its half turn after a flip. */
 const ROLL_TIME = 0.55;
 
-/** True for a world height inside the band. */
+/** True for a world height strictly inside the band. */
 function inBand(y) {
   return y > BAND_Y0 && y < BAND_Y1;
 }
 
 class Gravity {
   constructor() {
-    this.up = 1; // +1: pull down, feet on the top island. -1: pull up, feet on the underside.
-    this.locked = false;
-    this.roll = 0; // radians of extra camera roll, unwinding after a flip
-    this.flips = 0;
-    this.flash = 0; // seconds of post-flip flash left
+    this.up = 1;         // +1: pull down, feet on the apex island. -1: pull up onto the underside.
+    this.locked = false; // true while the body is inside the band after a flip
+    this.roll = 0;       // radians of camera roll still to unwind
+    this.flips = 0;      // how many times this run has turned over
+    this.flash = 0;      // seconds of flip flash left
   }
 
   reset() {
@@ -36,31 +36,32 @@ class Gravity {
     this.flash = 0;
   }
 
-  /** The world height of a band edge nearest to `y`, for the HUD and effects. */
+  /** A world height in the middle of the band, for effects that need one. */
   get centre() {
     return (BAND_Y0 + BAND_Y1) / 2;
   }
 
   /**
-   * Turn the world over if the body's centre has entered the band. Returns true on the
-   * frame of a flip. `roll` animates the camera through the half turn afterwards.
+   * Turn the world over when the body's centre enters the band. Returns true on the
+   * frame of a flip; `roll` then animates the camera through its half turn.
    */
   update(dt, centreY) {
-    // The camera rolls a clean half turn over ROLL_TIME seconds after a flip.
     if (this.roll > 0) {
       this.roll = Math.max(0, this.roll - (dt * Math.PI) / ROLL_TIME);
     }
     this.flash = Math.max(0, this.flash - dt);
 
     const inside = inBand(centreY);
+
     if (!this.locked && inside) {
       this.up = -this.up;
       this.locked = true;
       this.flips += 1;
-      this.roll = Math.PI; // the whole half turn still to unwind
+      this.roll = Math.PI;
       this.flash = 0.9;
       return true;
     }
+
     if (this.locked && !inside) this.locked = false;
     return false;
   }

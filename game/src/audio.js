@@ -1,9 +1,10 @@
 (function (TTI) {
 'use strict';
 
-// Every sound in the game, made from oscillators and noise at the moment it plays.
-// No files: a thunk for mining, a click for placing, a chime for a crystal, a whoosh
-// for the flip, a fanfare for the gate.
+// Every sound in the game is synthesised here with WebAudio. No audio files and no
+// samples: oscillators carry the tones and one seeded noise buffer feeds the gritty
+// voices. Pick thunks, place clicks, crystal chimes, the flip whoosh and the fanfare
+// all come out of these few primitives.
 
 class Synth {
   constructor() {
@@ -13,7 +14,7 @@ class Synth {
     this.noiseBuffer = null;
   }
 
-  /** Call from a click or a key press: browsers only allow audio after a gesture. */
+  /** Call from a click or key press: browsers only start audio after a gesture. */
   start() {
     if (this.ctx) {
       if (this.ctx.state === 'suspended') this.ctx.resume();
@@ -21,14 +22,15 @@ class Synth {
     }
     const Ctx = window.AudioContext || window.webkitAudioContext;
     if (!Ctx) return;
+
     this.ctx = new Ctx();
     this.master = this.ctx.createGain();
     this.master.gain.value = 0.5;
     this.master.connect(this.ctx.destination);
 
-    const seconds = 1;
+    // One second of brown-ish noise; the filtered noise voices loop it.
     const rate = this.ctx.sampleRate;
-    const buffer = this.ctx.createBuffer(1, rate * seconds, rate);
+    const buffer = this.ctx.createBuffer(1, rate, rate);
     const channel = buffer.getChannelData(0);
     let last = 0;
     for (let i = 0; i < channel.length; i++) {
@@ -48,6 +50,7 @@ class Synth {
     return !!this.ctx && !this.muted;
   }
 
+  /** One enveloped oscillator, optionally gliding between two frequencies. */
   tone({ freq, to, dur = 0.2, type = 'sine', gain = 0.2, delay = 0 }) {
     if (!this.ready) return;
     const t0 = this.ctx.currentTime + delay;
@@ -55,7 +58,9 @@ class Synth {
     const env = this.ctx.createGain();
     osc.type = type;
     osc.frequency.setValueAtTime(freq, t0);
-    if (to && to !== freq) osc.frequency.exponentialRampToValueAtTime(Math.max(20, to), t0 + dur);
+    if (to && to !== freq) {
+      osc.frequency.exponentialRampToValueAtTime(Math.max(20, to), t0 + dur);
+    }
     env.gain.setValueAtTime(0.0001, t0);
     env.gain.exponentialRampToValueAtTime(gain, t0 + Math.min(0.02, dur * 0.3));
     env.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
@@ -65,6 +70,7 @@ class Synth {
     osc.stop(t0 + dur + 0.02);
   }
 
+  /** Band-passed noise sweeping between two centre frequencies. */
   noise({ dur = 0.2, gain = 0.2, from = 1200, to = 300, q = 1, delay = 0 }) {
     if (!this.ready) return;
     const t0 = this.ctx.currentTime + delay;
@@ -87,7 +93,7 @@ class Synth {
     src.stop(t0 + dur + 0.02);
   }
 
-  /** A pick against stone. */
+  /** A pick biting into stone. */
   mine(pitch = 1) {
     this.tone({ freq: 150 * pitch, to: 62 * pitch, dur: 0.13, type: 'triangle', gain: 0.16 });
     this.noise({ dur: 0.11, gain: 0.12, from: 1600, to: 420, q: 1.4 });
@@ -99,23 +105,22 @@ class Synth {
     this.noise({ dur: 0.06, gain: 0.1, from: 2600, to: 1200, q: 2 });
   }
 
-  /** A sky-crystal gathered. */
+  /** A sky-crystal gathered: a rising arpeggio with a sparkle on top. */
   crystal() {
-    const notes = [880, 1174, 1568, 2093];
-    notes.forEach((f, i) => {
+    [880, 1174, 1568, 2093].forEach((f, i) => {
       this.tone({ freq: f, dur: 0.5, type: 'sine', gain: 0.13, delay: i * 0.075 });
       this.tone({ freq: f * 2, dur: 0.3, type: 'triangle', gain: 0.03, delay: i * 0.075 });
     });
   }
 
-  /** Gravity turning over. */
+  /** Gravity turning over: a wide sweep up with a falling edge behind it. */
   flip() {
     this.noise({ dur: 0.85, gain: 0.2, from: 180, to: 4200, q: 0.8 });
     this.tone({ freq: 90, to: 340, dur: 0.7, type: 'sine', gain: 0.12 });
     this.tone({ freq: 900, to: 180, dur: 0.5, type: 'triangle', gain: 0.05, delay: 0.12 });
   }
 
-  /** Running out of hearts, or a fall into the void. */
+  /** A heart lost. */
   hurt() {
     this.tone({ freq: 190, to: 70, dur: 0.42, type: 'sawtooth', gain: 0.12 });
     this.noise({ dur: 0.3, gain: 0.1, from: 700, to: 120, q: 0.7 });
@@ -123,8 +128,7 @@ class Synth {
 
   /** The gate taking the eighth crystal. */
   gate() {
-    const notes = [523.25, 659.25, 783.99, 1046.5];
-    notes.forEach((f, i) => {
+    [523.25, 659.25, 783.99, 1046.5].forEach((f, i) => {
       this.tone({ freq: f, dur: 0.75, type: 'triangle', gain: 0.12, delay: i * 0.11 });
     });
   }
@@ -140,13 +144,13 @@ class Synth {
       [1046.5, 0.74],
       [1318.5, 0.9],
     ];
-    tune.forEach(([f, d]) => {
+    for (const [f, d] of tune) {
       this.tone({ freq: f, dur: 0.55, type: 'triangle', gain: 0.14, delay: d });
       this.tone({ freq: f * 0.5, dur: 0.5, type: 'sine', gain: 0.08, delay: d });
-    });
+    }
   }
 
-  /** A soft step or landing, used sparingly. */
+  /** A soft step, used sparingly. */
   step() {
     this.noise({ dur: 0.06, gain: 0.05, from: 900, to: 300, q: 1.1 });
   }
