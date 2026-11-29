@@ -1,11 +1,12 @@
 // Topsy-Turvy Isles — entry program.
 //
-// The game itself is the static `game/` folder beside this file: a desktop Chrome page
-// (game/index.html) built from classic <script> tags and one vendored copy of three.js, so it
-// runs from file:// or any plain static server with no build step and no network requests.
+// The game is the static `game/` folder beside this file: game/index.html loads plain
+// <script> tags plus one vendored three.js, so it plays from any static server with no
+// build step and no network requests.
 //
-// This program assembles the submission: it copies `game/` and `screenshots/` into the output
-// directory and writes `dossier.json` there, describing the tree for the judge.
+// This program assembles the submission: it copies `game/` and `screenshots/` into the
+// output directory, checks them against the judge's caps, and writes `dossier.json` with
+// `buildDossier` from the vendored make.fun library.
 //
 //   node main.ts                                  # writes /output
 //   MAKEFUN_OUTPUT_DIR=out node main.ts           # writes ./out instead
@@ -20,11 +21,11 @@ const out = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
 
 const GAME_MAX_FILES = 993;
 const GAME_MAX_BYTES = 48 * 1024 * 1024;
-const SCREENSHOT_MAX = 4;
+const SCREENSHOT_MAX_COUNT = 4;
 const SCREENSHOT_MAX_BYTES = 256 * 1024;
 const TEXT_MAX_BYTES = 160 * 1024;
 
-/** Copy a directory tree without touching anything outside the output directory. */
+/** Copy a directory tree, returning how many files were copied. */
 function copyTree(from: string, to: string): number {
   let files = 0;
   mkdirSync(to, { recursive: true });
@@ -49,7 +50,7 @@ function bytesIn(dir: string): number {
   return total;
 }
 
-// ---- the game must be there, and within the caps, before anything is copied
+// ---- the game must be present, and inside the caps, before anything is copied
 const gameDir = join(root, 'game');
 if (!existsSync(join(gameDir, 'index.html'))) {
   throw new Error('game/index.html is missing — the game folder must ship with the entry');
@@ -59,8 +60,12 @@ mkdirSync(out, { recursive: true });
 
 const gameFiles = copyTree(gameDir, join(out, 'game'));
 const gameBytes = bytesIn(join(out, 'game'));
-if (gameFiles > GAME_MAX_FILES) throw new Error(`game/ has ${gameFiles} files, over the ${GAME_MAX_FILES} cap`);
-if (gameBytes > GAME_MAX_BYTES) throw new Error(`game/ is ${gameBytes} bytes, over the ${GAME_MAX_BYTES} cap`);
+if (gameFiles > GAME_MAX_FILES) {
+  throw new Error(`game/ has ${gameFiles} files, over the ${GAME_MAX_FILES} cap`);
+}
+if (gameBytes > GAME_MAX_BYTES) {
+  throw new Error(`game/ is ${gameBytes} bytes, over the ${GAME_MAX_BYTES} cap`);
+}
 
 // ---- screenshots: real renders, the first by name is the cover
 const shotsDir = join(root, 'screenshots');
@@ -73,7 +78,7 @@ const shots = existsSync(shotsDir)
       .sort()
   : [];
 
-if (shots.length < 3 || shots.length > SCREENSHOT_MAX) {
+if (shots.length < 3 || shots.length > SCREENSHOT_MAX_COUNT) {
   throw new Error(`screenshots/ needs 3 or 4 images, found ${shots.length}`);
 }
 
@@ -86,10 +91,10 @@ for (const name of shots) {
   copyFileSync(source, join(shotsOut, name));
 }
 
-// ---- the dossier, built from what actually landed in the output directory
+// ---- the dossier, describing what actually landed in the output directory
 const dossier = buildDossier(out, {
   text_max_bytes: TEXT_MAX_BYTES,
-  screenshots: { max: SCREENSHOT_MAX, max_bytes: SCREENSHOT_MAX_BYTES },
+  screenshots: { max: SCREENSHOT_MAX_COUNT, max_bytes: SCREENSHOT_MAX_BYTES },
   game_max_files: GAME_MAX_FILES,
   game_max_bytes: GAME_MAX_BYTES,
   game_path_max_bytes: 1000,
